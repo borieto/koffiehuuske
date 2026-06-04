@@ -1,0 +1,1683 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>'t Koffiehuuske</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: Georgia, serif; }
+    input[type=date]::-webkit-calendar-picker-indicator { cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+
+// ─── Theme ───────────────────────────────────────────────────────────────────
+// 't Koffiehuuske — warm, gezellig palet zonder groen
+// Basis: koffiebruin (sparing), terracotta accent, goud, roze, crème
+const THEMES = {
+  light: {
+    // pagina & kaarten
+    bg: "#FBF7F2",         // warme off-white
+    card: "#FFFFFF",
+    cardAlt: "#FDF4EC",    // licht crème voor alt kaarten
+    // topbar
+    topBar: "#2A1506",     // diep espresso
+    topBarText: "#F5E6C8", // warm crème tekst
+    // primaire tekst & titels
+    dark: "#2A1506",
+    coffee: "#4E2A10",     // bruin — enkel voor titels & logo
+    coffeeDeep: "#2A1506",
+    muted: "#9A8070",      // warme grijsbruin voor subtekst
+    // accenten — terracotta als hoofd-accent
+    accent: "#C4603A",     // terracotta
+    accentLight: "#FAEAE4",
+    accentBorder: "#E8A080",
+    // goud voor highlights & bedragen
+    gold: "#B07820",
+    goldLight: "#FDF5DC",
+    goldBorder: "#E8C870",
+    // roze voor knoppen & badges
+    rose: "#C4607A",
+    roseLight: "#FDEEF2",
+    roseBorder: "#F0AABF",
+    // success (neutraal warm, geen groen)
+    success: "#7A6020",
+    successLight: "#FDF8E8",
+    successBorder: "#D4B060",
+    // borders & inputs
+    border: "#EAD8C8",
+    borderLight: "#F0E4D4",
+    inputBg: "#FFFFFF",
+    shadow: "#2A150618",
+  },
+  dark: {
+    bg: "#0E0A08",
+    card: "#1A1410",
+    cardAlt: "#221A12",
+    topBar: "#080604",
+    topBarText: "#E8D0A8",
+    dark: "#F0DEC0",
+    coffee: "#E8C898",
+    coffeeDeep: "#F0DEC0",
+    muted: "#806858",
+    accent: "#E8805A",
+    accentLight: "#2A1810",
+    accentBorder: "#C06040",
+    gold: "#D4A040",
+    goldLight: "#1E1808",
+    goldBorder: "#886020",
+    rose: "#E0809A",
+    roseLight: "#200E14",
+    roseBorder: "#A05070",
+    success: "#C4A040",
+    successLight: "#1A1408",
+    successBorder: "#806020",
+    border: "#2E2018",
+    borderLight: "#3A2A1E",
+    inputBg: "#120E0A",
+    shadow: "#00000088",
+  },
+};
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+function timeToMins(t) {
+  if (!t) return 0;
+  const [h, m] = t.split(":").map(Number);
+  return h * 60 + m;
+}
+function calcSession(s) {
+  const bruto = Math.max(0, timeToMins(s.eindtijd) - timeToMins(s.begintijd));
+  const pauzeMin = s.pauze ? (s.pauzeDuur ?? 30) : 0;
+  return Math.max(0, bruto - pauzeMin) / 60;
+}
+function getThisMonth() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+}
+function monthLabel(ym) {
+  if (!ym) return "Alle tijd";
+  const [y, m] = ym.split("-");
+  return new Date(+y, +m - 1, 1).toLocaleString("nl-NL", { month: "long", year: "numeric" });
+}
+function calcEmployee(emp, prices, monthFilter = null) {
+  let totalHours = 0, totalMaaltijden = 0, totalTussendoortjes = 0;
+  const days = new Set();
+  for (const s of emp.sessions) {
+    if (monthFilter && s.datum && !s.datum.startsWith(monthFilter)) continue;
+    totalHours += calcSession(s);
+    if (s.maaltijd) totalMaaltijden++;
+    if (s.tussendoortje) totalTussendoortjes++;
+    if (s.datum) days.add(s.datum);
+  }
+  const brutoloon = totalHours * emp.hourlyRate;
+  const aftrek = totalMaaltijden * (prices?.maaltijd ?? 7.5) + totalTussendoortjes * (prices?.tussendoortje ?? 2.5);
+  return { totalHours, totalMaaltijden, totalTussendoortjes, totalDagen: days.size, brutoloon, aftrek, eindbedrag: brutoloon - aftrek };
+}
+function getMonths(sessions) {
+  const set = new Set();
+  sessions.forEach(s => { if (s.datum) set.add(s.datum.slice(0, 7)); });
+  return [...set].sort().reverse();
+}
+function exportCSV(employee, prices, monthFilter) {
+  const stats = calcEmployee(employee, prices, monthFilter);
+  const sessions = monthFilter
+    ? employee.sessions.filter(s => s.datum?.startsWith(monthFilter))
+    : employee.sessions;
+  const rows = [
+    ["Datum", "Van", "Tot", "Pauze (min)", "Uren netto", "Maaltijd", "Tussendoortje"],
+    ...sessions.map(s => [
+      s.datum, s.begintijd, s.eindtijd,
+      s.pauze ? (s.pauzeDuur ?? 30) : 0,
+      calcSession(s).toFixed(2),
+      s.maaltijd ? "ja" : "nee",
+      s.tussendoortje ? "ja" : "nee",
+    ]),
+    [],
+    ["Totaal uren", stats.totalHours.toFixed(2)],
+    ["Uurloon", employee.hourlyRate.toFixed(2)],
+    ["Brutoloon", stats.brutoloon.toFixed(2)],
+    ["Aftrek", stats.aftrek.toFixed(2)],
+    ["Eindbedrag", stats.eindbedrag.toFixed(2)],
+  ];
+  const csv = rows.map(r => r.join(";")).join("\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${employee.name}_${monthFilter || "alletijd"}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+const INITIAL_EMPLOYEES = [
+  { id: 1, name: "naam 1", password: "1234", role: "medewerker", hourlyRate: 12.0, sessions: [] },
+  { id: 2, name: "naam 2", password: "1234", role: "medewerker", hourlyRate: 13.5, sessions: [] },
+  { id: 3, name: "naam 3", password: "1234", role: "medewerker", hourlyRate: 11.5, sessions: [] },
+];
+const INITIAL_ADMINS = [{ id: "a1", name: "Admin", password: "0000" }];
+
+// ─── Avatar ───────────────────────────────────────────────────────────────────
+function Avatar({ name, size = 44, T }) {
+  const initials = name.split(" ").map(w => w[0]).join("").slice(0, 2).toUpperCase();
+  return (
+    <div style={{
+      width: size, height: size, borderRadius: "50%",
+      background: T.accentLight, border: `0.5px solid ${T.accentBorder}`,
+      display: "flex", alignItems: "center", justifyContent: "center",
+      fontSize: size * 0.33, color: T.accent, fontWeight: "bold", fontFamily: "inherit", flexShrink: 0,
+    }}>{initials}</div>
+  );
+}
+
+// ─── Modal ────────────────────────────────────────────────────────────────────
+function Modal({ title, onClose, children, T }) {
+  return (
+    <div style={{ position: "fixed", inset: 0, background: T.shadow, backdropFilter: "blur(2px)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 200, padding: 16 }}
+      onClick={e => e.target === e.currentTarget && onClose()}>
+      <div style={{ background: T.card, border: `0.5px solid ${T.border}`, borderRadius: 16, padding: "22px 22px", maxWidth: 390, width: "100%", maxHeight: "85vh", overflowY: "auto" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+          <p style={{ margin: 0, fontSize: 17, fontWeight: "bold", color: T.coffee, fontFamily: "var(--font-serif, 'Palatino Linotype', Georgia, serif)" }}>{title}</p>
+          <button onClick={onClose} style={{ background: "none", border: "none", fontSize: 20, cursor: "pointer", color: T.muted }}>✕</button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// ─── localStorage helpers ────────────────────────────────────────────────────
+const LS = {
+  employees: "kh_employees",
+  admins:    "kh_admins",
+  prices:    "kh_prices",
+  darkMode:  "kh_darkmode",
+  rosters:   "kh_rosters",
+};
+function lsGet(key, fallback) {
+  try { const v = localStorage.getItem(key); return v !== null ? JSON.parse(v) : fallback; }
+  catch { return fallback; }
+}
+function lsSet(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+}
+
+// ─── Main App ─────────────────────────────────────────────────────────────────
+function App() {
+  const [employees, setEmployees] = useState(() => lsGet(LS.employees, INITIAL_EMPLOYEES));
+  const [admins,    setAdmins]    = useState(() => lsGet(LS.admins,    INITIAL_ADMINS));
+  const [prices,    setPrices]    = useState(() => lsGet(LS.prices,    { maaltijd: 7.5, tussendoortje: 2.5 }));
+  const [rosters,   setRosters]   = useState(() => lsGet(LS.rosters,   [])); // [{ id, label, uploadedAt, entries: [{name, date, time}] }]
+  const [currentUser, setCurrentUser] = useState(null);
+  const [screen, setScreen]       = useState("login");
+  const [showInfoPanel, setShowInfoPanel] = useState(false);
+  const [darkMode, setDarkMode]   = useState(() => lsGet(LS.darkMode, false));
+  const [saved, setSaved]         = useState(false);
+  const T = THEMES[darkMode ? "dark" : "light"];
+
+  const S = makeStyles(T);
+
+  // ── Automatisch opslaan bij elke wijziging ──
+  useEffect(() => { lsSet(LS.employees, employees); flashSaved(); }, [employees]);
+  useEffect(() => { lsSet(LS.admins,    admins);    }, [admins]);
+  useEffect(() => { lsSet(LS.prices,    prices);    }, [prices]);
+  useEffect(() => { lsSet(LS.darkMode,  darkMode);  }, [darkMode]);
+  useEffect(() => { lsSet(LS.rosters,   rosters);   }, [rosters]);
+
+  function flashSaved() { setSaved(true); setTimeout(() => setSaved(false), 1800); }
+
+  function addRoster(roster) {
+    setRosters(prev => [roster, ...prev].slice(0, 12)); // max 12 roosters bewaren
+  }
+  function deleteRoster(id) {
+    setRosters(prev => prev.filter(r => r.id !== id));
+  }
+
+  function login(name, password) {
+    const admin = admins.find(a => a.name.toLowerCase() === name.toLowerCase() && a.password === password);
+    if (admin) { setCurrentUser({ ...admin, role: "admin" }); setScreen("admin_home"); return true; }
+    const emp = employees.find(e => e.name.toLowerCase() === name.toLowerCase() && e.password === password);
+    if (emp) { setCurrentUser({ ...emp, role: "medewerker" }); setScreen("employee_home"); return true; }
+    return false;
+  }
+  function logout() { setCurrentUser(null); setScreen("login"); setShowInfoPanel(false); }
+
+  function addSession(empId, session) {
+    setEmployees(prev => prev.map(e => e.id === empId ? { ...e, sessions: [...e.sessions, session] } : e));
+  }
+  function updateSession(empId, idx, updated) {
+    setEmployees(prev => prev.map(e => {
+      if (e.id !== empId) return e;
+      const sessions = [...e.sessions];
+      sessions[idx] = updated;
+      return { ...e, sessions };
+    }));
+  }
+  function deleteSession(empId, idx) {
+    setEmployees(prev => prev.map(e => e.id !== empId ? e : { ...e, sessions: e.sessions.filter((_, i) => i !== idx) }));
+  }
+  function addEmployee(name, password, hourlyRate) {
+    const newId = Math.max(0, ...employees.map(e => e.id)) + 1;
+    setEmployees(prev => [...prev, { id: newId, name, password, role: "medewerker", hourlyRate: parseFloat(hourlyRate) || 0, sessions: [] }]);
+  }
+  function updateEmployee(id, updates) {
+    setEmployees(prev => prev.map(e => e.id === id ? { ...e, ...updates } : e));
+  }
+  function removeEmployee(id) {
+    setEmployees(prev => prev.filter(e => e.id !== id));
+  }
+  function addAdmin(name, password) {
+    const newId = "a" + (admins.length + 1);
+    setAdmins(prev => [...prev, { id: newId, name, password }]);
+  }
+  function removeAdmin(id) {
+    if (admins.length <= 1) return false;
+    setAdmins(prev => prev.filter(a => a.id !== id));
+    return true;
+  }
+  function updateAdminPassword(id, newPw) {
+    setAdmins(prev => prev.map(a => a.id === id ? { ...a, password: newPw } : a));
+  }
+
+  const liveEmployee = currentUser?.role === "medewerker"
+    ? employees.find(e => e.id === currentUser.id) ?? currentUser
+    : null;
+
+  const topBar = currentUser && (
+    <div style={{ ...S.topBar, position: "sticky", top: 0, zIndex: 10 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <span style={{ fontFamily: "var(--font-serif, 'Palatino Linotype', Georgia, serif)", fontSize: 19, fontWeight: 500, letterSpacing: 0.3, color: T.topBarText, fontStyle: "italic" }}>'t Koffiehuuske</span>
+        {saved && <span style={{ fontSize: 11, color: T.accentBorder, background: T.accentLight + "33", padding: "2px 8px", borderRadius: 10 }}>✓ opgeslagen</span>}
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        {liveEmployee && (
+          <button onClick={() => setShowInfoPanel(true)} title="Mijn overzicht"
+            style={{ background: T.topBarText + "22", border: `1px solid ${T.cream}55`, borderRadius: "50%", width: 32, height: 32, cursor: "pointer", fontSize: 15, display: "flex", alignItems: "center", justifyContent: "center", color: T.cream }}>
+            <svg width="17" height="17" viewBox="0 0 17 17" fill="none"><circle cx="8.5" cy="5.5" r="3" fill="currentColor"/><path d="M2 16c0-3.59 2.91-6.5 6.5-6.5S15 12.41 15 16" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/></svg>
+          </button>
+        )}
+        <button onClick={() => setDarkMode(d => !d)} title="Donkere modus"
+          style={{ background: T.topBarText + "22", border: `1px solid ${T.cream}55`, borderRadius: "50%", width: 32, height: 32, cursor: "pointer", fontSize: 15, display: "flex", alignItems: "center", justifyContent: "center" }}>
+          {darkMode ? "☀️" : "🌙"}
+        </button>
+        <span style={{ opacity: 0.85, fontSize: 12, color: T.cream }}>{currentUser.name}</span>
+        <button onClick={logout} style={{ background: "transparent", color: T.topBarText, border: `1px solid ${T.topBarText}44`, borderRadius: 8, padding: "5px 10px", fontSize: 12, cursor: "pointer", fontFamily: "inherit" }}>
+          Uitloggen
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div style={{ minHeight: "100vh", background: T.bg, fontFamily: "var(--font-serif, 'Palatino Linotype', Georgia, serif)", display: "flex", flexDirection: "column", alignItems: "center" }}>
+      {!currentUser && (
+        <div style={{ ...S.topBar, justifyContent: "space-between" }}>
+          <span style={{ fontFamily: "var(--font-serif, 'Palatino Linotype', Georgia, serif)", fontSize: 22, fontWeight: 500, letterSpacing: 0.3, color: T.accent, fontStyle: "italic" }}>'t Koffiehuuske</span>
+          <button onClick={() => setDarkMode(d => !d)} style={{ background: "none", border: "none", fontSize: 18, cursor: "pointer" }}>{darkMode ? "☀️" : "🌙"}</button>
+        </div>
+      )}
+      {topBar}
+
+      {showInfoPanel && liveEmployee && (
+        <InfoPanel employee={liveEmployee} prices={prices} onClose={() => setShowInfoPanel(false)} T={T} S={S} />
+      )}
+
+      {screen === "login" && <LoginScreen onLogin={login} onForgot={() => setScreen("reset_password")} T={T} S={S} />}
+      {screen === "reset_password" && <ResetPassword onBack={() => setScreen("login")} T={T} S={S} />}
+      {screen === "employee_home" && liveEmployee && (
+        <EmployeeHome
+          employee={liveEmployee}
+          onAddSession={s => addSession(liveEmployee.id, s)}
+          onUpdateSession={(idx, s) => updateSession(liveEmployee.id, idx, s)}
+          onDeleteSession={idx => deleteSession(liveEmployee.id, idx)}
+          onChangePassword={pw => updateEmployee(liveEmployee.id, { password: pw })}
+          onRooster={() => setScreen("employee_rooster")}
+          T={T} S={S}
+        />
+      )}
+      {screen === "admin_home" && (
+        <AdminHome employees={employees} prices={prices}
+          onSelectEmployee={emp => { setCurrentUser(u => ({ ...u, _viewing: emp.id })); setScreen("admin_employee_detail"); }}
+          onPrices={() => setScreen("admin_prices")}
+          onAddEmployee={addEmployee} onRemoveEmployee={removeEmployee}
+          onAdmins={() => setScreen("admin_admins")}
+          onRooster={() => setScreen("admin_rooster")}
+          T={T} S={S} />
+      )}
+      {screen === "admin_employee_detail" && currentUser && (
+        <AdminEmployeeDetail
+          employee={employees.find(e => e.id === currentUser._viewing)}
+          prices={prices} onBack={() => setScreen("admin_home")}
+          onUpdateEmployee={updateEmployee}
+          onUpdateSession={(idx, s) => updateSession(currentUser._viewing, idx, s)}
+          onDeleteSession={idx => deleteSession(currentUser._viewing, idx)}
+          T={T} S={S} />
+      )}
+      {screen === "admin_prices" && (
+        <AdminPrices prices={prices} onSave={p => { setPrices(p); setScreen("admin_home"); }} onBack={() => setScreen("admin_home")} T={T} S={S} />
+      )}
+      {screen === "admin_admins" && (
+        <AdminAdmins admins={admins} currentAdminId={currentUser?.id}
+          onAdd={addAdmin} onRemove={removeAdmin} onChangePassword={updateAdminPassword}
+          onResetData={() => { setEmployees(INITIAL_EMPLOYEES); setAdmins(INITIAL_ADMINS); setPrices({ maaltijd: 7.5, tussendoortje: 2.5 }); }}
+          onBack={() => setScreen("admin_home")} T={T} S={S} />
+      )}
+      {screen === "admin_rooster" && (
+        <AdminRooster
+          rosters={rosters}
+          employees={employees}
+          onAddRoster={addRoster}
+          onDeleteRoster={deleteRoster}
+          onBack={() => setScreen("admin_home")}
+          T={T} S={S} />
+      )}
+      {screen === "employee_rooster" && liveEmployee && (
+        <EmployeeRooster
+          employee={liveEmployee}
+          rosters={rosters}
+          onBack={() => setScreen("employee_home")}
+          T={T} S={S} />
+      )}
+    </div>
+  );
+}
+
+// ─── Styles factory ───────────────────────────────────────────────────────────
+function makeStyles(T) {
+  return {
+    topBar: { width: "100%", background: T.topBar, color: T.topBarText, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 20px", boxSizing: "border-box", fontSize: 13, letterSpacing: 0.3, borderBottom: `2px solid ${T.accentBorder}` },
+    card: { background: T.card, border: `0.5px solid ${T.border}`, borderRadius: 10, padding: "20px 20px", width: "100%", boxSizing: "border-box" },
+    cardAlt: { background: T.accentLight, border: `0.5px solid ${T.accentBorder}`, borderRadius: 10, padding: "20px 20px", width: "100%", boxSizing: "border-box" },
+    title: { fontFamily: "var(--font-serif, 'Palatino Linotype', Georgia, serif)", color: T.coffee, fontSize: 19, fontWeight: 500, margin: "0 0 4px 0" },
+    sub: { color: T.muted, fontSize: 13, margin: "0 0 14px 0" },
+    label: { fontSize: 13, fontWeight: 500, color: T.muted, marginBottom: 4, display: "block" },
+    input: { width: "100%", padding: "9px 12px", border: `0.5px solid ${T.border}`, borderRadius: 6, fontSize: 14, background: T.inputBg, color: T.dark, boxSizing: "border-box", fontFamily: "inherit", outline: "none", marginBottom: 11 },
+    // Primary: terracotta
+    btnPrimary: { width: "100%", padding: "10px 20px", background: T.accent, color: "#FFFFFF", border: "none", borderRadius: 6, fontSize: 14, fontWeight: 500, cursor: "pointer", fontFamily: "inherit", letterSpacing: 0.2, marginTop: 4 },
+    // Secondary: crème achtergrond, koffie tekst
+    btnSecondary: { background: T.cardAlt, color: T.coffee, border: `0.5px solid ${T.border}`, borderRadius: 6, padding: "7px 14px", fontSize: 13, fontWeight: 500, cursor: "pointer", fontFamily: "inherit" },
+    // Rose: voor toevoegen-acties
+    btnRose: { background: T.rose, color: "#FFFFFF", border: "none", borderRadius: 6, padding: "7px 14px", fontSize: 13, fontWeight: 500, cursor: "pointer", fontFamily: "inherit" },
+    // Gold: voor export/financieel
+    btnGold: { background: T.goldLight, color: T.gold, border: `0.5px solid ${T.goldBorder}`, borderRadius: 6, padding: "7px 14px", fontSize: 13, fontWeight: 500, cursor: "pointer", fontFamily: "inherit" },
+    btnDanger: { background: T.accentLight, color: T.accent, border: `0.5px solid ${T.accentBorder}`, borderRadius: 6, padding: "7px 14px", fontSize: 13, fontWeight: 500, cursor: "pointer", fontFamily: "inherit" },
+    divider: { height: "0.5px", background: T.border, margin: "13px 0", border: "none" },
+    badge: (color, bg, border) => ({ display: "inline-flex", alignItems: "center", gap: 4, background: bg || color + "18", color, border: `0.5px solid ${border || color + "44"}`, borderRadius: 20, padding: "3px 10px", fontSize: 12, fontWeight: 500 }),
+    pageWrap: { width: "100%", maxWidth: 460, padding: "18px 14px", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 13 },
+  };
+}
+
+// ─── Login ────────────────────────────────────────────────────────────────────
+function LoginScreen({ onLogin, onForgot, T, S }) {
+  const [name, setName] = useState("");
+  const [pw, setPw] = useState("");
+  const [err, setErr] = useState("");
+  return (
+    <div style={S.pageWrap}>
+      <div style={{ ...S.card, marginTop: 24, borderTop: `2px solid ${T.accentBorder}` }}>
+        <div style={{ textAlign: "center", marginBottom: 18 }}>
+          <span style={{ fontFamily: "'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif", fontSize: 28, fontWeight: "bold", color: T.accent, fontStyle: "italic", letterSpacing: 0.5 }}>'t Koffiehuuske</span>
+        </div>
+        <p style={S.title}>Inloggen</p>
+        <p style={S.sub}>'t Koffiehuuske account</p>
+        <label style={S.label}>Naam</label>
+        <input style={S.input} value={name} onChange={e => setName(e.target.value)} placeholder="Jouw naam" />
+        <label style={S.label}>Wachtwoord</label>
+        <input style={S.input} type="password" value={pw} onChange={e => setPw(e.target.value)} placeholder="••••••" onKeyDown={e => e.key === "Enter" && (!onLogin(name, pw) && setErr("Naam of wachtwoord klopt niet."))} />
+        {err && <p style={{ color: T.accent, fontSize: 13, margin: "-5px 0 8px" }}>{err}</p>}
+        <button style={S.btnPrimary} onClick={() => { if (!onLogin(name, pw)) setErr("Naam of wachtwoord klopt niet."); }}>Inloggen</button>
+        <hr style={S.divider} />
+        <div style={{ textAlign: "center" }}>
+          <button onClick={onForgot} style={{ background: "none", border: "none", color: T.muted, fontSize: 13, cursor: "pointer", textDecoration: "underline" }}>Wachtwoord vergeten?</button>
+        </div>
+        <div style={{ marginTop: 12, background: T.accentLight, borderRadius: 10, padding: "9px 13px", fontSize: 12, color: T.muted }}>
+          <strong>Demo:</strong> naam 1 / 1234 &nbsp;|&nbsp; Admin / 0000
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Reset wachtwoord ─────────────────────────────────────────────────────────
+function ResetPassword({ onBack, T, S }) {
+  const [step, setStep] = useState(1);
+  const [code, setCode] = useState(["", "", "", ""]);
+  function handleDigit(i, v) {
+    const next = [...code]; next[i] = v.slice(-1); setCode(next);
+    if (v && i < 3) document.getElementById(`pin-${i + 1}`)?.focus();
+  }
+  return (
+    <div style={S.pageWrap}>
+      <div style={{ ...S.card, marginTop: 24 }}>
+        <p style={S.title}>Wachtwoord instellen</p>
+        {step === 1 && <>
+          <p style={S.sub}>Voer je pincode in</p>
+          <div style={{ display: "flex", gap: 10, justifyContent: "center", margin: "16px 0" }}>
+            {code.map((d, i) => (
+              <input id={`pin-${i}`} key={i} type="text" inputMode="numeric" maxLength={1} value={d} onChange={e => handleDigit(i, e.target.value)}
+                style={{ width: 50, height: 50, textAlign: "center", fontSize: 22, border: `2px solid ${T.border}`, borderRadius: 10, background: T.inputBg, color: T.dark, outline: "none", fontFamily: "monospace" }} />
+            ))}
+          </div>
+          <button style={S.btnPrimary} onClick={() => setStep(2)}>Bevestigen</button>
+        </>}
+        {step === 2 && <>
+          <label style={S.label}>Nieuw wachtwoord</label>
+          <input style={S.input} type="password" placeholder="Nieuw wachtwoord" />
+          <label style={S.label}>Herhaal</label>
+          <input style={S.input} type="password" placeholder="Herhaal wachtwoord" />
+          <button style={S.btnPrimary} onClick={() => setStep(3)}>Opslaan</button>
+        </>}
+        {step === 3 && <div style={{ textAlign: "center", padding: "16px 0" }}>
+          <div style={{ fontSize: 40 }}>✓</div>
+          <p style={{ color: T.success, fontWeight: "bold" }}>Wachtwoord opgeslagen!</p>
+        </div>}
+        <hr style={S.divider} />
+        <button onClick={onBack} style={{ ...S.btnSecondary, width: "100%", textAlign: "center" }}>← Terug naar login</button>
+      </div>
+    </div>
+  );
+}
+
+// ─── Employee Home ────────────────────────────────────────────────────────────
+function EmployeeHome({ employee, onAddSession, onUpdateSession, onDeleteSession, onChangePassword, onRooster, T, S }) {
+  const today = new Date().toISOString().slice(0, 10);
+  const [datum, setDatum] = useState(today);
+  const [begintijd, setBegintijd] = useState("09:00");
+  const [eindtijd, setEindtijd] = useState("17:00");
+  const [pauze, setPauze] = useState(false);
+  const [pauzeDuur, setPauzeDuur] = useState(30);
+  const [pauzeAangepast, setPauzeAangepast] = useState(false);
+  const [maaltijd, setMaaltijd] = useState(false);
+  const [tussendoortje, setTussendoortje] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [editIdx, setEditIdx] = useState(null);
+  const [confirmDeleteIdx, setConfirmDeleteIdx] = useState(null);
+  const [showPwModal, setShowPwModal] = useState(false);
+  const [pw1, setPw1] = useState(""); const [pw2, setPw2] = useState(""); const [pwErr, setPwErr] = useState("");
+
+  const brutomins = Math.max(0, timeToMins(eindtijd) - timeToMins(begintijd));
+  const nettomins = Math.max(0, brutomins - (pauze ? pauzeDuur : 0));
+  const PAUZE_OPTIES = [15, 20, 30, 45, 60, 90];
+
+  function fillForm(s) {
+    setDatum(s.datum); setBegintijd(s.begintijd); setEindtijd(s.eindtijd);
+    setPauze(s.pauze ?? false); setPauzeDuur(s.pauzeDuur ?? 30);
+    setMaaltijd(s.maaltijd ?? false); setTussendoortje(s.tussendoortje ?? false);
+  }
+  function resetForm() {
+    setDatum(today); setBegintijd("09:00"); setEindtijd("17:00");
+    setPauze(false); setPauzeDuur(30); setMaaltijd(false); setTussendoortje(false); setEditIdx(null);
+  }
+  function handleSave() {
+    const s = { datum, begintijd, eindtijd, pauze, pauzeDuur: pauze ? pauzeDuur : 0, maaltijd, tussendoortje };
+    if (editIdx !== null) { onUpdateSession(editIdx, s); setEditIdx(null); }
+    else onAddSession(s);
+    setSaved(true); setTimeout(() => setSaved(false), 2000); resetForm();
+  }
+  function handleEdit(i) { fillForm(employee.sessions[i]); setEditIdx(i); window.scrollTo({ top: 0, behavior: "smooth" }); }
+  function savePw() {
+    if (!pw1) { setPwErr("Vul een wachtwoord in."); return; }
+    if (pw1 !== pw2) { setPwErr("Wachtwoorden komen niet overeen."); return; }
+    onChangePassword(pw1); setShowPwModal(false); setPw1(""); setPw2(""); setPwErr("");
+  }
+
+  return (
+    <div style={S.pageWrap}>
+      {/* Rooster shortcut */}
+      <button onClick={onRooster} style={{ ...S.card, cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center", background: T.roseLight, border: `0.5px solid ${T.roseBorder}`, textAlign: "left" }}>
+        <div>
+          <p style={{ margin: 0, fontWeight: 600, color: T.rose, fontSize: 14 }}>📅 Mijn rooster bekijken</p>
+          <p style={{ margin: 0, fontSize: 12, color: T.muted, marginTop: 2 }}>Bekijk wanneer je ingepland staat</p>
+        </div>
+        <span style={{ color: T.rose, fontSize: 18 }}>→</span>
+      </button>
+
+      <div style={{ ...S.card, borderTop: `2px solid ${T.accentBorder}` }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+          <div>
+            <p style={S.title}>{editIdx !== null ? "Shift bewerken" : "Uren registreren"}</p>
+            <p style={S.sub}>Hallo, {employee.name} 👋</p>
+          </div>
+          <button onClick={() => setShowPwModal(true)} title="Wachtwoord wijzigen"
+            style={{ background: T.roseLight, border: `0.5px solid ${T.roseBorder}`, borderRadius: 6, padding: "5px 10px", fontSize: 12, cursor: "pointer", color: T.rose, fontFamily: "inherit" }}>
+            🔑 Wachtwoord
+          </button>
+        </div>
+
+        <label style={S.label}>Datum</label>
+        <input style={S.input} type="date" value={datum} onChange={e => setDatum(e.target.value)} />
+        <div style={{ display: "flex", gap: 10 }}>
+          <div style={{ flex: 1 }}><label style={S.label}>Van</label><input style={S.input} type="time" value={begintijd} onChange={e => setBegintijd(e.target.value)} /></div>
+          <div style={{ flex: 1 }}><label style={S.label}>Tot</label><input style={S.input} type="time" value={eindtijd} onChange={e => setEindtijd(e.target.value)} /></div>
+        </div>
+
+        <label style={S.label}>Extras</label>
+        {/* Pauze */}
+        <div style={{ borderBottom: `1px solid ${T.border}55` }}>
+          <label style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer", padding: "7px 0" }}>
+            <input type="checkbox" checked={pauze} onChange={e => setPauze(e.target.checked)} style={{ width: 16, height: 16, accentColor: T.coffee, cursor: "pointer" }} />
+            <span style={{ fontSize: 14, color: T.dark, flex: 1 }}>Pauze</span>
+            {pauze && <span style={{ fontSize: 12, color: T.muted }}>− {pauzeDuur} min</span>}
+          </label>
+          {pauze && (
+            <div style={{ paddingBottom: 10, paddingLeft: 26 }}>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {PAUZE_OPTIES.map(min => (
+                  <button key={min} onClick={() => { setPauzeDuur(min); setPauzeAangepast(false); }}
+                    style={{ padding: "4px 11px", borderRadius: 20, fontSize: 12, cursor: "pointer", border: `0.5px solid ${pauzeDuur === min && !pauzeAangepast ? T.coffee : T.border}`, background: pauzeDuur === min && !pauzeAangepast ? T.coffee + "18" : "transparent", color: pauzeDuur === min && !pauzeAangepast ? T.coffee : T.muted, fontFamily: "inherit" }}>
+                    {min >= 60 ? `${min / 60}u` : `${min}m`}
+                  </button>
+                ))}
+                <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                  <input type="number" min={1} max={480} placeholder="eigen" value={pauzeAangepast ? pauzeDuur : ""}
+                    onChange={e => { setPauzeDuur(parseInt(e.target.value) || 0); setPauzeAangepast(true); }}
+                    style={{ width: 58, padding: "4px 8px", border: `0.5px solid ${pauzeAangepast ? T.coffee : T.border}`, borderRadius: 20, fontSize: 12, background: T.inputBg, color: T.dark, outline: "none", textAlign: "center", fontFamily: "inherit" }} />
+                  <span style={{ fontSize: 11, color: T.muted }}>min</span>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+        {[["Maaltijd", maaltijd, setMaaltijd], ["Tussendoortje", tussendoortje, setTussendoortje]].map(([lbl, val, fn]) => (
+          <label key={lbl} style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer", padding: "7px 0", borderBottom: `1px solid ${T.border}55` }}>
+            <input type="checkbox" checked={val} onChange={e => fn(e.target.checked)} style={{ width: 16, height: 16, accentColor: T.coffee, cursor: "pointer" }} />
+            <span style={{ fontSize: 14, color: T.dark }}>{lbl}</span>
+          </label>
+        ))}
+
+        {/* Urenberekening */}
+        <div style={{ background: T.accentLight, borderRadius: 10, padding: "11px 14px", margin: "13px 0 4px", fontSize: 13 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", color: T.muted, marginBottom: 3 }}><span>Bruto</span><span>{(brutomins / 60).toFixed(2)}u</span></div>
+          {pauze && <div style={{ display: "flex", justifyContent: "space-between", color: T.rose, marginBottom: 3, fontStyle: "italic" }}><span>Pauze ({pauzeDuur}m)</span><span>− {(pauzeDuur / 60).toFixed(2)}u</span></div>}
+          <div style={{ display: "flex", justifyContent: "space-between", color: T.accent, fontWeight: "bold", borderTop: `0.5px solid ${T.border}`, paddingTop: 5, marginTop: 2 }}><span>Netto</span><span>{(nettomins / 60).toFixed(2)}u</span></div>
+        </div>
+
+        <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+          {editIdx !== null && <button style={{ ...S.btnSecondary, flex: 1 }} onClick={resetForm}>Annuleren</button>}
+          <button style={{ ...S.btnPrimary, flex: 1, marginTop: 0 }} onClick={handleSave}>
+            {saved ? "✓ Opgeslagen!" : editIdx !== null ? "Wijziging opslaan" : "Uren opslaan"}
+          </button>
+        </div>
+      </div>
+
+      {employee.sessions?.length > 0 && (
+        <div style={S.card}>
+          <p style={{ ...S.title, fontSize: 15, marginBottom: 12 }}>Mijn shifts</p>
+          {[...employee.sessions].map((s, i) => (
+            <div key={i} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, padding: "7px 0", borderBottom: `1px solid ${T.border}55`, gap: 6 }}>
+              <span style={{ color: T.dark, minWidth: 82 }}>{s.datum}</span>
+              <span style={{ color: T.muted }}>{s.begintijd}–{s.eindtijd}</span>
+              {s.pauze && <span style={{ color: T.accent }}>⏸{s.pauzeDuur}m</span>}
+              <span style={{ color: T.accent, fontWeight: "bold" }}>{calcSession(s).toFixed(2)}u</span>
+              <div style={{ display: "flex", gap: 4 }}>
+                <button onClick={() => handleEdit(i)} style={{ background: T.coffee + "18", border: "none", borderRadius: 6, padding: "3px 8px", cursor: "pointer", fontSize: 11, color: T.coffee }}>✏️</button>
+                {confirmDeleteIdx === i ? (
+                  <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                    <span style={{ fontSize: 11, color: T.accent }}>Zeker?</span>
+                    <button onClick={() => { onDeleteSession(i); setConfirmDeleteIdx(null); }} style={{ background: T.accent, border: "none", borderRadius: 5, padding: "3px 7px", cursor: "pointer", fontSize: 11, color: "#fff" }}>Ja</button>
+                    <button onClick={() => setConfirmDeleteIdx(null)} style={{ background: T.cardAlt, border: `0.5px solid ${T.border}`, borderRadius: 5, padding: "3px 7px", cursor: "pointer", fontSize: 11, color: T.muted }}>Nee</button>
+                  </div>
+                ) : (
+                  <button onClick={() => setConfirmDeleteIdx(i)} style={{ background: T.accent + "18", border: "none", borderRadius: 6, padding: "3px 8px", cursor: "pointer", fontSize: 11, color: T.accent }}>🗑</button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {showPwModal && (
+        <Modal title="Wachtwoord wijzigen" onClose={() => setShowPwModal(false)} T={T}>
+          <label style={S.label}>Nieuw wachtwoord</label>
+          <input style={S.input} type="password" value={pw1} onChange={e => setPw1(e.target.value)} placeholder="Nieuw wachtwoord" />
+          <label style={S.label}>Herhaal</label>
+          <input style={S.input} type="password" value={pw2} onChange={e => setPw2(e.target.value)} placeholder="Herhaal wachtwoord" />
+          {pwErr && <p style={{ color: T.accent, fontSize: 13, margin: "-5px 0 8px" }}>{pwErr}</p>}
+          <button style={S.btnPrimary} onClick={savePw}>Opslaan</button>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// ─── Employee info panel ──────────────────────────────────────────────────────
+function InfoPanel({ employee, prices, onClose, T, S }) {
+  const month = getThisMonth();
+  const s = calcEmployee(employee, prices, month);
+  const sAll = calcEmployee(employee, prices);
+  const maandNaam = new Date().toLocaleString("nl-NL", { month: "long", year: "numeric" });
+  const StatCard = ({ label, value, sub }) => (
+    <div style={{ background: T.goldLight, border: `0.5px solid ${T.goldBorder}`, borderRadius: 8, padding: "11px 13px" }}>
+      <span style={{ fontSize: 11, color: T.muted, textTransform: "uppercase", letterSpacing: 1, display: "block" }}>{label}</span>
+      <span style={{ fontSize: 20, fontWeight: "bold", color: T.coffee, display: "block" }}>{value}</span>
+      {sub && <span style={{ fontSize: 11, color: T.muted }}>{sub}</span>}
+    </div>
+  );
+  return (
+    <Modal title="Mijn overzicht" onClose={onClose} T={T}>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14 }}>
+        <Avatar name={employee.name} size={46} T={T} />
+        <div>
+          <p style={{ margin: 0, fontWeight: "bold", color: T.dark, fontSize: 15 }}>{employee.name}</p>
+          <p style={{ margin: 0, fontSize: 12, color: T.muted }}>€ {employee.hourlyRate.toFixed(2)} / uur</p>
+        </div>
+      </div>
+      <p style={{ fontSize: 11, color: T.muted, margin: "0 0 9px", textTransform: "uppercase", letterSpacing: 1 }}>{maandNaam}</p>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 13 }}>
+        <StatCard label="Uren" value={s.totalHours.toFixed(1) + "u"} sub={`${s.totalDagen} dagen`} />
+        <StatCard label="Verwacht loon" value={"€ " + s.eindbedrag.toFixed(2)} sub={`bruto € ${s.brutoloon.toFixed(2)}`} />
+        <StatCard label="Maaltijden" value={s.totalMaaltijden} sub={`− € ${(s.totalMaaltijden * (prices?.maaltijd ?? 7.5)).toFixed(2)}`} />
+        <StatCard label="Tussendoortjes" value={s.totalTussendoortjes} sub={`− € ${(s.totalTussendoortjes * (prices?.tussendoortje ?? 2.5)).toFixed(2)}`} />
+      </div>
+      <hr style={S.divider} />
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, color: T.dark }}>
+        <span style={{ color: T.muted }}>Totaal alletijd: {sAll.totalHours.toFixed(1)}u / {sAll.totalDagen} dagen</span>
+        <span style={{ fontWeight: "bold", color: T.accent }}>€ {sAll.eindbedrag.toFixed(2)}</span>
+      </div>
+    </Modal>
+  );
+}
+
+// ─── Admin Home ───────────────────────────────────────────────────────────────
+function AdminHome({ employees, prices, onSelectEmployee, onPrices, onAddEmployee, onRemoveEmployee, onAdmins, onRooster, T, S }) {
+  const [search, setSearch] = useState("");
+  const [showAdd, setShowAdd] = useState(false);
+  const [newName, setNewName] = useState(""); const [newPass, setNewPass] = useState(""); const [newLoon, setNewLoon] = useState(""); const [addErr, setAddErr] = useState("");
+  const [confirmDel, setConfirmDel] = useState(null);
+  const [monthFilter, setMonthFilter] = useState(getThisMonth());
+
+  const allMonths = [...new Set(employees.flatMap(e => e.sessions.map(s => s.datum?.slice(0, 7))).filter(Boolean))].sort().reverse();
+  const filtered = employees.filter(e => e.name.toLowerCase().includes(search.toLowerCase()));
+
+  function handleAdd() {
+    if (!newName.trim()) { setAddErr("Naam is verplicht."); return; }
+    if (!newPass.trim()) { setAddErr("Wachtwoord is verplicht."); return; }
+    if (employees.find(e => e.name.toLowerCase() === newName.toLowerCase())) { setAddErr("Naam bestaat al."); return; }
+    onAddEmployee(newName.trim(), newPass.trim(), newLoon || 0);
+    setNewName(""); setNewPass(""); setNewLoon(""); setAddErr(""); setShowAdd(false);
+  }
+
+  return (
+    <div style={S.pageWrap}>
+      {/* Header */}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <p style={{ ...S.title, margin: 0 }}>Medewerkers</p>
+        <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
+          <button style={{ ...S.btnSecondary }} onClick={onAdmins}>👥 Admins</button>
+          <button style={{ ...S.btnSecondary, color: T.gold, borderColor: T.goldBorder }} onClick={onPrices}>€ Prijzen</button>
+          <button style={{ ...S.btnSecondary, color: T.rose, borderColor: T.roseBorder }} onClick={onRooster}>📅 Rooster</button>
+          <button style={{ ...S.btnRose, width: "auto", marginTop: 0 }} onClick={() => setShowAdd(true)}>+ Toevoegen</button>
+        </div>
+      </div>
+
+      {/* Maand filter */}
+      <div style={{ display: "flex", gap: 7, overflowX: "auto", paddingBottom: 2 }}>
+        {[getThisMonth(), ...allMonths.filter(m => m !== getThisMonth()), null].filter((v, i, a) => a.indexOf(v) === i).map(m => (
+          <button key={m ?? "all"} onClick={() => setMonthFilter(m)}
+            style={{ ...S.btnSecondary, flexShrink: 0, padding: "5px 12px", fontSize: 12, background: monthFilter === m ? T.roseLight : "transparent", border: `0.5px solid ${monthFilter === m ? T.rose : T.border}`, color: monthFilter === m ? T.rose : T.muted }}>
+            {m ? monthLabel(m) : "Alle tijd"}
+          </button>
+        ))}
+      </div>
+
+      {/* Zoekbalk */}
+      <div style={{ position: "relative" }}>
+        <span style={{ position: "absolute", left: 11, top: "50%", transform: "translateY(-55%)", fontSize: 15, color: T.muted }}>🔍</span>
+        <input style={{ ...S.input, paddingLeft: 34, marginBottom: 0 }} placeholder="Zoek op naam..." value={search} onChange={e => setSearch(e.target.value)} />
+      </div>
+
+      {/* Grid */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 9 }}>
+        {filtered.map(emp => {
+          const s = calcEmployee(emp, prices, monthFilter);
+          return (
+            <div key={emp.id} style={{ position: "relative" }}>
+              <button onClick={() => onSelectEmployee(emp)}
+                style={{ width: "100%", background: T.card, border: `0.5px solid ${T.border}`, borderRadius: 12, padding: "13px 8px", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 5 }}>
+                <Avatar name={emp.name} size={40} T={T} />
+                <span style={{ fontSize: 11, color: T.dark, fontWeight: "bold", fontFamily: "inherit", textAlign: "center" }}>{emp.name}</span>
+                <span style={emp.sessions.length > 0 ? S.badge(T.rose, T.roseLight, T.roseBorder) : S.badge(T.muted, T.cardAlt, T.borderLight)}>{emp.sessions.length > 0 ? emp.sessions.length + " shifts" : "leeg"}</span>
+                <span style={{ fontSize: 11, color: T.muted }}>€ {s.eindbedrag.toFixed(2)}</span>
+              </button>
+              <button onClick={() => setConfirmDel(emp)}
+                style={{ position: "absolute", top: 4, right: 4, background: T.accent + "18", border: "none", borderRadius: "50%", width: 20, height: 20, cursor: "pointer", fontSize: 10, color: T.accent, display: "flex", alignItems: "center", justifyContent: "center" }}>✕</button>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Lijst */}
+      <div style={{ ...S.card, borderTop: `2px solid ${T.accentBorder}` }}>
+        <p style={{ ...S.title, fontSize: 14, marginBottom: 10 }}>Overzicht — {monthLabel(monthFilter)}</p>
+        {filtered.length === 0 && <p style={{ color: T.muted, fontSize: 13 }}>Geen resultaten</p>}
+        {filtered.map(emp => {
+          const s = calcEmployee(emp, prices, monthFilter);
+          return (
+            <div key={emp.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "7px 0", borderBottom: `1px solid ${T.border}55`, fontSize: 13, gap: 7 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 7, flex: 1, minWidth: 0 }}>
+                <Avatar name={emp.name} size={26} T={T} />
+                <span style={{ color: T.dark, fontWeight: "bold", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{emp.name}</span>
+              </div>
+              <span style={{ color: T.muted, flexShrink: 0 }}>{s.totalHours.toFixed(1)}u</span>
+              <span style={{ color: T.gold, fontWeight: "bold", flexShrink: 0 }}>€ {s.eindbedrag.toFixed(2)}</span>
+              <button onClick={() => onSelectEmployee(emp)} style={{ ...S.btnSecondary, fontSize: 11, padding: "3px 9px", flexShrink: 0 }}>Detail →</button>
+            </div>
+          );
+        })}
+      </div>
+
+      {showAdd && (
+        <Modal title="Medewerker toevoegen" onClose={() => { setShowAdd(false); setAddErr(""); }} T={T}>
+          <label style={S.label}>Naam</label>
+          <input style={S.input} value={newName} onChange={e => setNewName(e.target.value)} placeholder="Voor- en achternaam" />
+          <label style={S.label}>Wachtwoord</label>
+          <input style={S.input} type="password" value={newPass} onChange={e => setNewPass(e.target.value)} placeholder="Kies een wachtwoord" />
+          <label style={S.label}>Uurloon (€)</label>
+          <input style={S.input} type="number" step="0.50" value={newLoon} onChange={e => setNewLoon(e.target.value)} placeholder="0.00" />
+          {addErr && <p style={{ color: T.accent, fontSize: 13, margin: "-5px 0 8px" }}>{addErr}</p>}
+          <button style={S.btnPrimary} onClick={handleAdd}>Toevoegen</button>
+        </Modal>
+      )}
+      {confirmDel && (
+        <Modal title="Medewerker verwijderen?" onClose={() => setConfirmDel(null)} T={T}>
+          <p style={{ color: T.dark, fontSize: 14, marginBottom: 16 }}>Weet je zeker dat je <strong>{confirmDel.name}</strong> wilt verwijderen? Alle uren gaan verloren.</p>
+          <div style={{ display: "flex", gap: 9 }}>
+            <button style={{ ...S.btnSecondary, flex: 1 }} onClick={() => setConfirmDel(null)}>Annuleren</button>
+            <button style={{ ...S.btnDanger, flex: 1 }} onClick={() => { onRemoveEmployee(confirmDel.id); setConfirmDel(null); }}>Verwijderen</button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// ─── Admin Employee Detail ────────────────────────────────────────────────────
+function AdminEmployeeDetail({ employee, prices, onBack, onUpdateEmployee, onUpdateSession, onDeleteSession, T, S }) {
+  const [editLoon, setEditLoon] = useState(false);
+  const [newLoon, setNewLoon] = useState(employee?.hourlyRate ?? 0);
+  const [monthFilter, setMonthFilter] = useState(null);
+  const [editIdx, setEditIdx] = useState(null);
+  const [editSession, setEditSession] = useState(null);
+  const [confirmDeleteIdx, setConfirmDeleteIdx] = useState(null);
+  const [resetPwModal, setResetPwModal] = useState(false);
+  const [newPw, setNewPw] = useState(""); const [newPw2, setNewPw2] = useState(""); const [pwErr, setPwErr] = useState("");
+
+  if (!employee) return null;
+  const months = getMonths(employee.sessions);
+  const s = calcEmployee(employee, prices, monthFilter);
+
+  const PAUZE_OPTIES = [15, 20, 30, 45, 60, 90];
+
+  function openEdit(i) { setEditIdx(i); setEditSession({ ...employee.sessions[i] }); }
+  function saveEdit() { onUpdateSession(editIdx, editSession); setEditIdx(null); setEditSession(null); }
+
+  function saveResetPw() {
+    if (!newPw) { setPwErr("Vul een wachtwoord in."); return; }
+    if (newPw !== newPw2) { setPwErr("Wachtwoorden komen niet overeen."); return; }
+    onUpdateEmployee(employee.id, { password: newPw });
+    setResetPwModal(false); setNewPw(""); setNewPw2(""); setPwErr("");
+  }
+
+  const StatRow = ({ label, value }) => (
+    <div style={{ display: "flex", justifyContent: "space-between", padding: "7px 0", borderBottom: `1px solid ${T.border}55`, fontSize: 14 }}>
+      <span style={{ color: T.muted }}>{label}</span>
+      <span style={{ color: T.dark, fontWeight: "bold" }}>{value}</span>
+    </div>
+  );
+
+  const filteredSessions = monthFilter
+    ? employee.sessions.map((s, i) => ({ s, i })).filter(({ s }) => s.datum?.startsWith(monthFilter))
+    : employee.sessions.map((s, i) => ({ s, i }));
+
+  return (
+    <div style={S.pageWrap}>
+      <div style={{ display: "flex", gap: 9, flexWrap: "wrap" }}>
+        <button onClick={onBack} style={S.btnSecondary}>← Terug</button>
+        <button onClick={() => exportCSV(employee, prices, monthFilter)} style={S.btnGold}>⬇ Export CSV</button>
+        <button onClick={() => setResetPwModal(true)} style={{ ...S.btnSecondary, color: T.rose, borderColor: T.roseBorder }}>🔑 Reset wachtwoord</button>
+      </div>
+
+      {/* Maand filter */}
+      <div style={{ display: "flex", gap: 7, overflowX: "auto", paddingBottom: 2 }}>
+        {[null, ...months].map(m => (
+          <button key={m ?? "all"} onClick={() => setMonthFilter(m)}
+            style={{ ...S.btnSecondary, flexShrink: 0, padding: "5px 12px", fontSize: 12, background: monthFilter === m ? T.roseLight : "transparent", border: `0.5px solid ${monthFilter === m ? T.rose : T.border}`, color: monthFilter === m ? T.rose : T.muted }}>
+            {m ? monthLabel(m) : "Alle tijd"}
+          </button>
+        ))}
+      </div>
+
+      <div style={{ ...S.card, borderTop: `2px solid ${T.accentBorder}` }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 13, marginBottom: 14 }}>
+          <Avatar name={employee.name} size={50} T={T} />
+          <div>
+            <p style={{ ...S.title, fontSize: 17, margin: 0 }}>{employee.name}</p>
+            <p style={{ ...S.sub, margin: 0 }}>{monthFilter ? monthLabel(monthFilter) : "alle tijd"}</p>
+          </div>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "7px 0", borderBottom: `1px solid ${T.border}55` }}>
+          <span style={{ color: T.muted, fontSize: 14 }}>Uurloon</span>
+          {editLoon ? (
+            <div style={{ display: "flex", gap: 7, alignItems: "center" }}>
+              <input type="number" value={newLoon} onChange={e => setNewLoon(e.target.value)} style={{ ...S.input, width: 75, margin: 0, padding: "5px 8px" }} />
+              <button style={{ ...S.btnSecondary, padding: "5px 11px", fontSize: 12 }} onClick={() => { onUpdateEmployee(employee.id, { hourlyRate: parseFloat(newLoon) }); setEditLoon(false); }}>✓</button>
+            </div>
+          ) : (
+            <span style={{ color: T.dark, fontWeight: "bold", cursor: "pointer" }} onClick={() => setEditLoon(true)}>€ {employee.hourlyRate.toFixed(2)} ✏️</span>
+          )}
+        </div>
+        <StatRow label="Totaal uren" value={s.totalHours.toFixed(2) + " uur"} />
+        <StatRow label="Gewerkte dagen" value={s.totalDagen} />
+        <StatRow label="Maaltijden" value={s.totalMaaltijden} />
+        <StatRow label="Tussendoortjes" value={s.totalTussendoortjes} />
+        <StatRow label="Brutoloon" value={"€ " + s.brutoloon.toFixed(2)} />
+        <StatRow label="Aftrek" value={"− € " + s.aftrek.toFixed(2)} />
+        <div style={{ display: "flex", justifyContent: "space-between", padding: "12px 0 0", fontSize: 16 }}>
+          <span style={{ color: T.accent, fontWeight: "bold" }}>Eindbedrag</span>
+          <span style={{ color: T.coffee, fontWeight: "bold", fontSize: 19 }}>€ {s.eindbedrag.toFixed(2)}</span>
+        </div>
+        <div style={{ fontSize: 11, color: T.muted, textAlign: "right" }}>berekend</div>
+      </div>
+
+      {filteredSessions.length > 0 && (
+        <div style={S.card}>
+          <p style={{ ...S.title, fontSize: 14, marginBottom: 11 }}>Shifts {monthFilter ? "— " + monthLabel(monthFilter) : ""}</p>
+          {filteredSessions.map(({ s: sess, i }) => (
+            <div key={i} style={{ fontSize: 12, padding: "7px 0", borderBottom: `1px solid ${T.border}44` }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 5 }}>
+                <span style={{ color: T.dark, minWidth: 80 }}>{sess.datum}</span>
+                <span style={{ color: T.muted }}>{sess.begintijd}–{sess.eindtijd}</span>
+                {sess.pauze && <span style={{ color: T.accent }}>⏸{sess.pauzeDuur ?? 30}m</span>}
+                <span style={{ color: T.coffee, fontWeight: "bold" }}>{calcSession(sess).toFixed(2)}u</span>
+                <span style={{ color: T.muted }}>{sess.maaltijd ? "🍽" : ""}{sess.tussendoortje ? "☕" : ""}</span>
+                <div style={{ display: "flex", gap: 4 }}>
+                  <button onClick={() => openEdit(i)} style={{ background: T.coffee + "18", border: "none", borderRadius: 6, padding: "3px 7px", cursor: "pointer", fontSize: 11, color: T.coffee }}>✏️</button>
+                  {confirmDeleteIdx === i ? (
+                    <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                      <span style={{ fontSize: 11, color: T.accent }}>Zeker?</span>
+                      <button onClick={() => { onDeleteSession(i); setConfirmDeleteIdx(null); }} style={{ background: T.accent, border: "none", borderRadius: 5, padding: "3px 6px", cursor: "pointer", fontSize: 11, color: "#fff" }}>Ja</button>
+                      <button onClick={() => setConfirmDeleteIdx(null)} style={{ background: T.cardAlt, border: `0.5px solid ${T.border}`, borderRadius: 5, padding: "3px 6px", cursor: "pointer", fontSize: 11, color: T.muted }}>Nee</button>
+                    </div>
+                  ) : (
+                    <button onClick={() => setConfirmDeleteIdx(i)} style={{ background: T.accent + "18", border: "none", borderRadius: 6, padding: "3px 7px", cursor: "pointer", fontSize: 11, color: T.accent }}>🗑</button>
+                  )}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Edit session modal */}
+      {editSession && (
+        <Modal title="Shift bewerken" onClose={() => { setEditIdx(null); setEditSession(null); }} T={T}>
+          {[["Datum", "date", "datum"], ["Van", "time", "begintijd"], ["Tot", "time", "eindtijd"]].map(([lbl, type, key]) => (
+            <div key={key}>
+              <label style={S.label}>{lbl}</label>
+              <input style={S.input} type={type} value={editSession[key]} onChange={e => setEditSession(p => ({ ...p, [key]: e.target.value }))} />
+            </div>
+          ))}
+          <label style={{ display: "flex", alignItems: "center", gap: 9, cursor: "pointer", marginBottom: 8 }}>
+            <input type="checkbox" checked={editSession.pauze ?? false} onChange={e => setEditSession(p => ({ ...p, pauze: e.target.checked }))} style={{ width: 16, height: 16, accentColor: T.coffee }} />
+            <span style={{ fontSize: 14, color: T.dark }}>Pauze</span>
+          </label>
+          {editSession.pauze && (
+            <div style={{ marginBottom: 10 }}>
+              <label style={S.label}>Pauzeduur (min)</label>
+              <input style={{ ...S.input, width: 90 }} type="number" value={editSession.pauzeDuur ?? 30} onChange={e => setEditSession(p => ({ ...p, pauzeDuur: parseInt(e.target.value) || 0 }))} />
+            </div>
+          )}
+          {[["Maaltijd", "maaltijd"], ["Tussendoortje", "tussendoortje"]].map(([lbl, key]) => (
+            <label key={key} style={{ display: "flex", alignItems: "center", gap: 9, cursor: "pointer", marginBottom: 8 }}>
+              <input type="checkbox" checked={editSession[key] ?? false} onChange={e => setEditSession(p => ({ ...p, [key]: e.target.checked }))} style={{ width: 16, height: 16, accentColor: T.coffee }} />
+              <span style={{ fontSize: 14, color: T.dark }}>{lbl}</span>
+            </label>
+          ))}
+          <button style={S.btnPrimary} onClick={saveEdit}>Opslaan</button>
+        </Modal>
+      )}
+
+      {resetPwModal && (
+        <Modal title="Wachtwoord resetten" onClose={() => setResetPwModal(false)} T={T}>
+          <p style={{ fontSize: 13, color: T.muted, marginBottom: 12 }}>Stel een nieuw wachtwoord in voor <strong style={{ color: T.dark }}>{employee.name}</strong>.</p>
+          <label style={S.label}>Nieuw wachtwoord</label>
+          <input style={S.input} type="password" value={newPw} onChange={e => setNewPw(e.target.value)} placeholder="Nieuw wachtwoord" />
+          <label style={S.label}>Herhaal</label>
+          <input style={S.input} type="password" value={newPw2} onChange={e => setNewPw2(e.target.value)} placeholder="Herhaal wachtwoord" />
+          {pwErr && <p style={{ color: T.accent, fontSize: 13, margin: "-5px 0 8px" }}>{pwErr}</p>}
+          <button style={S.btnPrimary} onClick={saveResetPw}>Opslaan</button>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// ─── Admin Prices ─────────────────────────────────────────────────────────────
+function AdminPrices({ prices, onSave, onBack, T, S }) {
+  const [maaltijd, setMaaltijd] = useState(prices.maaltijd);
+  const [tussendoortje, setTussendoortje] = useState(prices.tussendoortje);
+  return (
+    <div style={S.pageWrap}>
+      <button onClick={onBack} style={{ ...S.btnSecondary, alignSelf: "flex-start" }}>← Terug</button>
+      <div style={{ ...S.card, borderTop: `2px solid ${T.accentBorder}` }}>
+        <p style={S.title}>Prijzen instellen</p>
+        <p style={S.sub}>Worden afgetrokken van het uurloon</p>
+        <label style={S.label}>Maaltijd (€)</label>
+        <input style={S.input} type="number" step="0.50" value={maaltijd} onChange={e => setMaaltijd(e.target.value)} />
+        <label style={S.label}>Tussendoortje (€)</label>
+        <input style={S.input} type="number" step="0.25" value={tussendoortje} onChange={e => setTussendoortje(e.target.value)} />
+        <hr style={S.divider} />
+        <div style={{ background: T.coffee + "0F", borderRadius: 10, padding: "11px 13px", fontSize: 13, color: T.coffee, marginBottom: 14 }}>
+          <strong>Voorbeeld:</strong> 5u × €12 = €60 − maaltijd €{parseFloat(maaltijd || 0).toFixed(2)} − 2× tussendoortje = <strong>€{(60 - parseFloat(maaltijd || 0) - 2 * parseFloat(tussendoortje || 0)).toFixed(2)}</strong>
+        </div>
+        <button style={S.btnPrimary} onClick={() => onSave({ maaltijd: parseFloat(maaltijd), tussendoortje: parseFloat(tussendoortje) })}>Opslaan</button>
+      </div>
+    </div>
+  );
+}
+
+// ─── Admin Admins ─────────────────────────────────────────────────────────────
+function AdminAdmins({ admins, currentAdminId, onAdd, onRemove, onChangePassword, onResetData, onBack, T, S }) {
+  const [showAdd, setShowAdd] = useState(false);
+  const [newName, setNewName] = useState(""); const [newPw, setNewPw] = useState(""); const [addErr, setAddErr] = useState("");
+  const [changePwId, setChangePwId] = useState(null);
+  const [cpw1, setCpw1] = useState(""); const [cpw2, setCpw2] = useState(""); const [cpwErr, setCpwErr] = useState("");
+  const [removeErr, setRemoveErr] = useState("");
+  const [confirmReset, setConfirmReset] = useState(false);
+
+  function handleAdd() {
+    if (!newName.trim()) { setAddErr("Naam verplicht."); return; }
+    if (!newPw.trim()) { setAddErr("Wachtwoord verplicht."); return; }
+    if (admins.find(a => a.name.toLowerCase() === newName.toLowerCase())) { setAddErr("Naam bestaat al."); return; }
+    onAdd(newName.trim(), newPw.trim());
+    setNewName(""); setNewPw(""); setAddErr(""); setShowAdd(false);
+  }
+  function handleRemove(id) {
+    if (!onRemove(id)) setRemoveErr("Je kan de laatste admin niet verwijderen.");
+    else setRemoveErr("");
+  }
+  function handleChangePw() {
+    if (!cpw1) { setCpwErr("Vul een wachtwoord in."); return; }
+    if (cpw1 !== cpw2) { setCpwErr("Wachtwoorden komen niet overeen."); return; }
+    onChangePassword(changePwId, cpw1);
+    setChangePwId(null); setCpw1(""); setCpw2(""); setCpwErr("");
+  }
+
+  return (
+    <div style={S.pageWrap}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <button onClick={onBack} style={S.btnSecondary}>← Terug</button>
+        <button style={{ ...S.btnRose, width: "auto", marginTop: 0 }} onClick={() => setShowAdd(true)}>+ Admin toevoegen</button>
+      </div>
+      <div style={{ ...S.card, borderTop: `2px solid ${T.accentBorder}` }}>
+        <p style={S.title}>Admins beheren</p>
+        <p style={S.sub}>Meerdere admins kunnen de app beheren</p>
+        {removeErr && <p style={{ color: T.accent, fontSize: 13, margin: "0 0 10px" }}>{removeErr}</p>}
+        {admins.map(a => (
+          <div key={a.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "10px 0", borderBottom: `1px solid ${T.border}55`, gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <Avatar name={a.name} size={36} T={T} />
+              <div>
+                <p style={{ margin: 0, fontSize: 14, fontWeight: "bold", color: T.dark }}>{a.name}</p>
+                {a.id === currentAdminId && <span style={S.badge(T.success, T.successLight, T.successBorder)}>Jij</span>}
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 7 }}>
+              <button onClick={() => setChangePwId(a.id)} style={{ ...S.btnSecondary, fontSize: 12, padding: "5px 10px" }}>🔑 Wachtwoord</button>
+              {a.id !== currentAdminId && (
+                <button onClick={() => handleRemove(a.id)} style={{ ...S.btnDanger, fontSize: 12, padding: "5px 10px" }}>✕</button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {showAdd && (
+        <Modal title="Admin toevoegen" onClose={() => { setShowAdd(false); setAddErr(""); }} T={T}>
+          <label style={S.label}>Naam</label>
+          <input style={S.input} value={newName} onChange={e => setNewName(e.target.value)} placeholder="Naam admin" />
+          <label style={S.label}>Wachtwoord</label>
+          <input style={S.input} type="password" value={newPw} onChange={e => setNewPw(e.target.value)} placeholder="Wachtwoord" />
+          {addErr && <p style={{ color: T.accent, fontSize: 13, margin: "-5px 0 8px" }}>{addErr}</p>}
+          <button style={S.btnPrimary} onClick={handleAdd}>Toevoegen</button>
+        </Modal>
+      )}
+      {/* Reset knop — onderaan admins pagina */}
+      <div style={{ ...S.card, borderTop: `2px solid ${T.accentBorder}` }}>
+        <p style={{ ...S.title, fontSize: 14, marginBottom: 6 }}>⚠️ Data beheer</p>
+        <p style={{ color: T.muted, fontSize: 13, marginBottom: 12 }}>
+          Wis alle medewerkers en uren en begin opnieuw met de demo data. Dit kan niet ongedaan worden gemaakt.
+        </p>
+        {!confirmReset ? (
+          <button style={{ ...S.btnDanger, width: "100%" }} onClick={() => setConfirmReset(true)}>
+            🗑 Reset naar demo data
+          </button>
+        ) : (
+          <div>
+            <p style={{ color: T.accent, fontWeight: 500, fontSize: 13, marginBottom: 10 }}>Weet je het zeker? Alle data wordt gewist.</p>
+            <div style={{ display: "flex", gap: 9 }}>
+              <button style={{ ...S.btnSecondary, flex: 1 }} onClick={() => setConfirmReset(false)}>Annuleren</button>
+              <button style={{ ...S.btnDanger, flex: 1 }} onClick={() => {
+                onResetData();
+                setConfirmReset(false);
+              }}>Ja, wis alles</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {changePwId && (
+        <Modal title="Wachtwoord wijzigen" onClose={() => setChangePwId(null)} T={T}>
+          <p style={{ fontSize: 13, color: T.muted, marginBottom: 12 }}>Nieuw wachtwoord voor <strong style={{ color: T.dark }}>{admins.find(a => a.id === changePwId)?.name}</strong>.</p>
+          <label style={S.label}>Nieuw wachtwoord</label>
+          <input style={S.input} type="password" value={cpw1} onChange={e => setCpw1(e.target.value)} placeholder="Nieuw wachtwoord" />
+          <label style={S.label}>Herhaal</label>
+          <input style={S.input} type="password" value={cpw2} onChange={e => setCpw2(e.target.value)} placeholder="Herhaal" />
+          {cpwErr && <p style={{ color: T.accent, fontSize: 13, margin: "-5px 0 8px" }}>{cpwErr}</p>}
+          <button style={S.btnPrimary} onClick={handleChangePw}>Opslaan</button>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// ─── Admin Rooster ─────────────────────────────────────────────────────────────
+function AdminRooster({ rosters, employees, onAddRoster, onDeleteRoster, onBack, T, S }) {
+  const today = new Date();
+  const [step, setStep] = useState("setup"); // setup | invoer | preview
+  const [label, setLabel] = useState("");
+  const [startDate, setStartDate] = useState(() => {
+    const d = new Date(); d.setDate(1);
+    return d.toISOString().slice(0, 10);
+  });
+  const [numWeeks, setNumWeeks] = useState(4);
+  const [grid, setGrid] = useState({}); // { "naam|datum": { time, note } }
+  const [activeWeek, setActiveWeek] = useState(0);
+  const [confirmDel, setConfirmDel] = useState(null);
+  const [showVaste, setShowVaste] = useState(false);
+  // vasteDagen: [{ empName, dag: 0-6, time }]  dag: 0=zo,1=ma,...,6=za
+  const [vasteDagen, setVasteDagen] = useState(() => {
+    try { return JSON.parse(localStorage.getItem("kh_vaste_dagen") || "[]"); } catch { return []; }
+  });
+
+  // Genereer alle datums op basis van startdatum + aantal weken
+  const allDates = (() => {
+    const dates = [];
+    const start = new Date(startDate + "T12:00:00");
+    for (let i = 0; i < numWeeks * 7; i++) {
+      const d = new Date(start);
+      d.setDate(start.getDate() + i);
+      dates.push(d.toISOString().slice(0, 10));
+    }
+    return dates;
+  })();
+
+  // Groepeer per week
+  const weeks = [];
+  for (let w = 0; w < numWeeks; w++) {
+    weeks.push(allDates.slice(w * 7, w * 7 + 7));
+  }
+  const weekDates = weeks[activeWeek] || [];
+
+  const DAGEN = ["zo", "ma", "di", "wo", "do", "vr", "za"];
+  function dagLabel(dateStr) {
+    const d = new Date(dateStr + "T12:00:00");
+    return DAGEN[d.getDay()] + " " + d.getDate();
+  }
+
+  function setCell(name, date, field, value) {
+    const key = `${name}|${date}`;
+    setGrid(prev => ({
+      ...prev,
+      [key]: { ...prev[key], [field]: value }
+    }));
+  }
+
+  function getCell(name, date) {
+    return grid[`${name}|${date}`] || { time: "", note: "" };
+  }
+
+  // Sla vasteDagen op
+  useEffect(() => {
+    try { localStorage.setItem("kh_vaste_dagen", JSON.stringify(vasteDagen)); } catch {}
+  }, [vasteDagen]);
+
+  // Pas vaste dagen toe op het grid
+  // mode "auto" = alleen lege vakjes (bij opstarten)
+  // mode "force" = overschrijf alles
+  function applyVasteDagen(mode = "auto") {
+    setGrid(prev => {
+      const newGrid = { ...prev };
+      vasteDagen.forEach(({ empName, dag, time }) => {
+        allDates.forEach(date => {
+          const d = new Date(date + "T12:00:00");
+          if (d.getDay() === dag && time) {
+            const key = `${empName}|${date}`;
+            if (mode === "force" || !newGrid[key]?.time) {
+              newGrid[key] = { time, note: "" };
+            }
+          }
+        });
+      });
+      return newGrid;
+    });
+  }
+
+  function addVasteDag(empName, dag, time) {
+    setVasteDagen(prev => {
+      // Vervang als combo al bestaat
+      const filtered = prev.filter(v => !(v.empName === empName && v.dag === dag));
+      if (!time) return filtered;
+      return [...filtered, { empName, dag, time }];
+    });
+  }
+
+  function removeVasteDag(empName, dag) {
+    setVasteDagen(prev => prev.filter(v => !(v.empName === empName && v.dag === dag)));
+  }
+
+  // Bouw entries array van grid
+  function buildEntries() {
+    const entries = [];
+    Object.entries(grid).forEach(([key, val]) => {
+      if (!val.time) return;
+      const [name, date] = key.split("|");
+      entries.push({ name, date, time: val.time, note: val.note || "" });
+    });
+    return entries.sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
+  }
+
+  function handlePublish() {
+    const entries = buildEntries();
+    const monthStr = new Date(startDate + "T12:00:00").toLocaleString("nl-NL", { month: "long", year: "numeric" });
+    onAddRoster({
+      id: Date.now().toString(),
+      label: label || monthStr,
+      uploadedAt: new Date().toISOString(),
+      entries,
+    });
+    // Reset
+    setStep("setup"); setGrid({}); setLabel(""); setActiveWeek(0);
+  }
+
+  const filledCount = Object.values(grid).filter(v => v.time).length;
+
+
+  // ── Auto-format tijd: "9" → "09:00", "17" → "17:00", "930" → "09:30" ──
+  function formatTijd(raw) {
+    const clean = raw.replace(/[^0-9]/g, "");
+    if (!clean) return "";
+    if (clean.length <= 2) {
+      const h = parseInt(clean);
+      if (h >= 0 && h <= 23) return `${String(h).padStart(2,"0")}:00`;
+    }
+    if (clean.length === 3) {
+      const h = parseInt(clean[0]);
+      const m = parseInt(clean.slice(1));
+      if (h >= 0 && h <= 9 && m >= 0 && m <= 59) return `${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}`;
+    }
+    if (clean.length === 4) {
+      const h = parseInt(clean.slice(0,2));
+      const m = parseInt(clean.slice(2));
+      if (h >= 0 && h <= 23 && m >= 0 && m <= 59) return `${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}`;
+    }
+    return raw; // onbekend formaat, laat staan
+  }
+
+  // ── Navigeer naar volgend/vorig vakje via Tab / Shift+Tab ──
+  // Cel-id: "emp{empIdx}-day{dayIdx}"
+  function focusCell(empIdx, dayIdx) {
+    const el = document.getElementById(`cel-${empIdx}-${dayIdx}`);
+    if (el) { el.focus(); el.select(); }
+  }
+
+  function handleCellKey(e, empIdx, dayIdx) {
+    const totalDays = weekDates.length;
+    const totalEmps = employees.length;
+
+    if (e.key === "Tab") {
+      e.preventDefault();
+      if (e.shiftKey) {
+        // Shift+Tab: ga naar links, of naar einde vorige rij
+        if (dayIdx > 0) focusCell(empIdx, dayIdx - 1);
+        else if (empIdx > 0) focusCell(empIdx - 1, totalDays - 1);
+      } else {
+        // Tab: ga naar rechts, of naar begin volgende rij
+        if (dayIdx < totalDays - 1) focusCell(empIdx, dayIdx + 1);
+        else if (empIdx < totalEmps - 1) focusCell(empIdx + 1, 0);
+        else {
+          // Laatste cel van de week: ga naar volgende week als die er is
+          if (activeWeek < weeks.length - 1) setActiveWeek(w => w + 1);
+        }
+      }
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      // Enter: ga naar zelfde dag, volgende medewerker
+      if (empIdx < totalEmps - 1) focusCell(empIdx + 1, dayIdx);
+    }
+    if (e.key === "ArrowRight") focusCell(empIdx, dayIdx + 1);
+    if (e.key === "ArrowLeft")  focusCell(empIdx, dayIdx - 1);
+    if (e.key === "ArrowDown")  { e.preventDefault(); focusCell(empIdx + 1, dayIdx); }
+    if (e.key === "ArrowUp")    { e.preventDefault(); focusCell(empIdx - 1, dayIdx); }
+    if (e.key === "Delete" || e.key === "Backspace") {
+      if (e.currentTarget.value === "") setCell(employees[empIdx]?.name, weekDates[dayIdx], "time", "");
+    }
+  }
+
+  function handleCellBlur(empName, date, rawValue) {
+    const formatted = formatTijd(rawValue);
+    setCell(empName, date, "time", formatted);
+  }
+
+  // ── Step 2: Invoer grid ──
+  return (
+    <div style={{ ...S.pageWrap, maxWidth: 560 }}>
+      {/* Header */}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <button onClick={() => setStep("setup")} style={{ ...S.btnSecondary }}>← Terug</button>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          {filledCount > 0 && (
+            <span style={{ fontSize: 12, color: T.muted }}>{filledCount} diensten</span>
+          )}
+          <button
+            onClick={handlePublish}
+            disabled={filledCount === 0}
+            style={{ ...S.btnPrimary, width: "auto", marginTop: 0, padding: "8px 18px", opacity: filledCount === 0 ? 0.4 : 1 }}>
+            Publiceren ✓
+          </button>
+        </div>
+      </div>
+
+      <div style={{ ...S.card, borderTop: `2px solid ${T.roseBorder}`, padding: "12px 12px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <p style={{ ...S.title, fontSize: 14, margin: 0 }}>
+              📅 {label || "Rooster"} — Week {activeWeek + 1}
+            </p>
+            <button onClick={() => setShowVaste(v => !v)}
+              title="Vaste diensten instellen"
+              style={{ background: vasteDagen.length > 0 ? T.goldLight : T.cardAlt, border: `0.5px solid ${vasteDagen.length > 0 ? T.goldBorder : T.border}`, borderRadius: 6, padding: "3px 9px", fontSize: 11, cursor: "pointer", color: vasteDagen.length > 0 ? T.gold : T.muted, fontFamily: "inherit" }}>
+              ⭐ Vast {vasteDagen.length > 0 ? `(${vasteDagen.length})` : ""}
+            </button>
+            {vasteDagen.length > 0 && (
+              <button onClick={() => applyVasteDagen("auto")}
+                title="Vul vaste diensten in lege vakjes"
+                style={{ background: T.accentLight, border: `0.5px solid ${T.accentBorder}`, borderRadius: 6, padding: "3px 9px", fontSize: 11, cursor: "pointer", color: T.accent, fontFamily: "inherit" }}>
+                ↓ Vaste invullen
+              </button>
+            )}
+          </div>
+          {/* Week tabs */}
+          <div style={{ display: "flex", gap: 4 }}>
+            {weeks.map((_, w) => (
+              <button key={w} onClick={() => setActiveWeek(w)}
+                style={{ width: 28, height: 26, borderRadius: 5, border: `0.5px solid ${activeWeek === w ? T.rose : T.border}`, background: activeWeek === w ? T.roseLight : T.cardAlt, color: activeWeek === w ? T.rose : T.muted, fontWeight: activeWeek === w ? 700 : 400, cursor: "pointer", fontSize: 11, fontFamily: "inherit" }}>
+                {w + 1}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Vaste diensten panel */}
+        {showVaste && (
+          <VasteDagenPanel
+            employees={employees}
+            vasteDagen={vasteDagen}
+            onAdd={addVasteDag}
+            onRemove={removeVasteDag}
+            onApply={() => { applyVasteDagen(); setShowVaste(false); }}
+            T={T} S={S}
+          />
+        )}
+
+        {/* Dag header */}
+        <div style={{ display: "grid", gridTemplateColumns: `90px repeat(${weekDates.length}, 1fr)`, gap: 3, marginBottom: 3 }}>
+          <div />
+          {weekDates.map(date => {
+            const d = new Date(date + "T12:00:00");
+            const isWeekend = d.getDay() === 0 || d.getDay() === 6;
+            return (
+              <div key={date} style={{ textAlign: "center", fontSize: 10, fontWeight: 700, color: isWeekend ? T.rose : T.muted, padding: "3px 0", textTransform: "uppercase", letterSpacing: 0.3 }}>
+                {dagLabel(date)}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Medewerker rijen */}
+        <div style={{ maxHeight: 520, overflowY: "auto" }}>
+          {employees.map((emp, empIdx) => (
+            <div key={emp.id} style={{ display: "grid", gridTemplateColumns: `90px repeat(${weekDates.length}, 1fr)`, gap: 3, marginBottom: 2, alignItems: "center" }}>
+              {/* Naam */}
+              <div style={{ fontSize: 12, fontWeight: 600, color: T.dark, paddingRight: 6, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {emp.name.split(" ")[0]}
+              </div>
+              {/* Per dag een cel */}
+              {weekDates.map((date, dayIdx) => {
+                const cell = getCell(emp.name, date);
+                const d = new Date(date + "T12:00:00");
+                const isWeekend = d.getDay() === 0 || d.getDay() === 6;
+                const hasValue = !!cell.time;
+                return (
+                  <input
+                    key={date}
+                    id={`cel-${empIdx}-${dayIdx}`}
+                    type="text"
+                    value={cell.time}
+                    onChange={e => setCell(emp.name, date, "time", e.target.value)}
+                    onBlur={e => handleCellBlur(emp.name, date, e.target.value)}
+                    onKeyDown={e => handleCellKey(e, empIdx, dayIdx)}
+                    placeholder="–"
+                    style={{
+                      width: "100%",
+                      padding: "6px 2px",
+                      textAlign: "center",
+                      fontSize: 12,
+                      border: `0.5px solid ${hasValue ? T.roseBorder : T.border}`,
+                      borderRadius: 5,
+                      background: hasValue ? T.roseLight : (isWeekend ? T.cardAlt : T.inputBg),
+                      color: hasValue ? T.rose : T.muted,
+                      fontWeight: hasValue ? 700 : 400,
+                      outline: "none",
+                      boxSizing: "border-box",
+                      fontFamily: "monospace",
+                      cursor: "text",
+                    }}
+                  />
+                );
+              })}
+            </div>
+          ))}
+        </div>
+
+        {/* Legenda */}
+        <div style={{ marginTop: 10, padding: "8px 10px", background: T.cardAlt, borderRadius: 8, fontSize: 11, color: T.muted, lineHeight: 1.6 }}>
+          💡 <strong>Tab</strong> = volgende vakje &nbsp;·&nbsp; <strong>Shift+Tab</strong> = vorige &nbsp;·&nbsp; <strong>Enter</strong> = zelfde dag, volgende persoon &nbsp;·&nbsp; <strong>Pijltjes</strong> = navigeren<br/>
+          Typ <strong>9</strong> → <strong>09:00</strong> &nbsp;·&nbsp; <strong>17</strong> → <strong>17:00</strong> &nbsp;·&nbsp; <strong>930</strong> → <strong>09:30</strong> &nbsp;·&nbsp; Leeglaten = niet ingepland
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Employee Rooster View ────────────────────────────────────────────────────
+function EmployeeRooster({ employee, rosters, onBack, T, S }) {
+  const [selectedRoster, setSelectedRoster] = useState(rosters[0]?.id ?? null);
+  const [expandedDate, setExpandedDate] = useState(null); // welke dag is uitgevouwen
+  const [confirmDelete, setConfirmDelete] = useState(null); // { rosterId, entryIdx }
+
+  const roster = rosters.find(r => r.id === selectedRoster);
+  const today = new Date().toISOString().slice(0, 10);
+
+  function matchesEmployee(entryName) {
+    const empFirst = employee.name.split(" ")[0].toLowerCase();
+    const entryFirst = entryName.split(" ")[0].toLowerCase();
+    return empFirst === entryFirst || employee.name.toLowerCase().includes(entryFirst) || entryName.toLowerCase().includes(empFirst);
+  }
+
+  const myShifts = roster ? roster.entries.filter(e => matchesEmployee(e.name)) : [];
+  const myDates = [...new Set(myShifts.map(e => e.date))].sort();
+  const nextShift = myShifts.filter(e => e.date >= today).sort((a, b) => a.date.localeCompare(b.date))[0];
+
+  // Collega's op een bepaalde datum (iedereen behalve zichzelf)
+  function collegas(date) {
+    if (!roster) return [];
+    return roster.entries
+      .filter(e => e.date === date && !matchesEmployee(e.name))
+      .sort((a, b) => a.time.localeCompare(b.time));
+  }
+
+  const DAGEN = ["zo", "ma", "di", "wo", "do", "vr", "za"];
+  function dagLabel(dateStr) {
+    const d = new Date(dateStr + "T12:00:00");
+    return { dag: DAGEN[d.getDay()], datum: d.getDate(), maand: d.toLocaleString("nl-NL", { month: "short" }) };
+  }
+
+  return (
+    <div style={S.pageWrap}>
+      <button onClick={onBack} style={{ ...S.btnSecondary, alignSelf: "flex-start" }}>← Terug</button>
+
+      {rosters.length === 0 ? (
+        <div style={{ ...S.card, textAlign: "center", padding: "40px 20px" }}>
+          <div style={{ fontSize: 40, marginBottom: 12 }}>📅</div>
+          <p style={{ color: T.dark, fontWeight: 600, marginBottom: 6 }}>Nog geen rooster beschikbaar</p>
+          <p style={{ color: T.muted, fontSize: 13 }}>De admin heeft nog geen rooster gepubliceerd. Kom later terug!</p>
+        </div>
+      ) : (
+        <>
+          {/* Rooster selector */}
+          {rosters.length > 1 && (
+            <div style={{ display: "flex", gap: 7, overflowX: "auto", paddingBottom: 2 }}>
+              {rosters.map(r => (
+                <button key={r.id} onClick={() => setSelectedRoster(r.id)}
+                  style={{ ...S.btnSecondary, flexShrink: 0, fontSize: 12, padding: "5px 12px", background: selectedRoster === r.id ? T.roseLight : "transparent", border: `0.5px solid ${selectedRoster === r.id ? T.rose : T.border}`, color: selectedRoster === r.id ? T.rose : T.muted }}>
+                  {r.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Volgende dienst highlight */}
+          {nextShift && (
+            <div style={{ background: T.roseLight, border: `0.5px solid ${T.roseBorder}`, borderRadius: 10, padding: "16px 18px", borderTop: `2px solid ${T.rose}` }}>
+              <p style={{ margin: "0 0 4px", fontSize: 12, color: T.muted, textTransform: "uppercase", letterSpacing: 0.5 }}>Volgende dienst</p>
+              <p style={{ margin: "0 0 2px", fontSize: 22, fontWeight: 700, color: T.rose }}>
+                {new Date(nextShift.date + "T12:00:00").toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long" })}
+              </p>
+              <p style={{ margin: "0 0 10px", fontSize: 16, color: T.dark, fontWeight: 500 }}>
+                Aanvang {nextShift.time}{nextShift.note ? ` · ${nextShift.note}` : ""}
+              </p>
+              {/* Collega's volgende dienst direct zichtbaar */}
+              {collegas(nextShift.date).length > 0 && (
+                <div>
+                  <p style={{ margin: "0 0 6px", fontSize: 11, color: T.muted, textTransform: "uppercase", letterSpacing: 0.5 }}>Collega's die dag</p>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                    {collegas(nextShift.date).map((c, i) => (
+                      <div key={i} style={{ background: "#fff", border: `0.5px solid ${T.roseBorder}`, borderRadius: 20, padding: "3px 10px", fontSize: 12 }}>
+                        <span style={{ color: T.dark, fontWeight: 500 }}>{c.name}</span>
+                        <span style={{ color: T.muted, marginLeft: 5 }}>{c.time}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Alle diensten */}
+          <div style={S.card}>
+            <p style={{ ...S.title, fontSize: 15, marginBottom: 14 }}>
+              Mijn rooster — {roster?.label}
+            </p>
+            {myDates.length === 0 ? (
+              <p style={{ color: T.muted, fontSize: 13, textAlign: "center", padding: "20px 0" }}>
+                Jij staat niet ingepland in dit rooster.
+              </p>
+            ) : (
+              myDates.map(date => {
+                const shifts = myShifts.filter(e => e.date === date);
+                const { dag, datum, maand } = dagLabel(date);
+                const isPast = date < today;
+                const isToday = date === today;
+                const isExpanded = expandedDate === date;
+                const cols = collegas(date);
+
+                return (
+                  <div key={date} style={{ borderBottom: `0.5px solid ${T.border}`, opacity: isPast ? 0.55 : 1 }}>
+                    {/* Hoofd rij — klikbaar */}
+                    <div
+                      onClick={() => setExpandedDate(isExpanded ? null : date)}
+                      style={{ display: "flex", alignItems: "center", gap: 14, padding: "10px 0", cursor: "pointer" }}
+                    >
+                      {/* Datum blokje */}
+                      <div style={{ width: 46, height: 52, borderRadius: 8, background: isToday ? T.rose : T.cardAlt, border: `0.5px solid ${isToday ? T.roseBorder : T.border}`, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                        <span style={{ fontSize: 10, textTransform: "uppercase", color: isToday ? "#fff" : T.muted, letterSpacing: 0.5 }}>{dag}</span>
+                        <span style={{ fontSize: 20, fontWeight: 700, color: isToday ? "#fff" : T.dark, lineHeight: 1.2 }}>{datum}</span>
+                        <span style={{ fontSize: 10, color: isToday ? "#ffeeee" : T.muted }}>{maand}</span>
+                      </div>
+                      {/* Shift info */}
+                      <div style={{ flex: 1 }}>
+                        {shifts.map((sh, i) => (
+                          <div key={i} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <span style={{ fontSize: 15, fontWeight: 600, color: T.dark }}>{sh.time}</span>
+                            {sh.note && <span style={{ ...S.badge(T.gold, T.goldLight, T.goldBorder), fontSize: 11 }}>{sh.note}</span>}
+                          </div>
+                        ))}
+                        {/* Collega preview (max 2) */}
+                        {!isExpanded && cols.length > 0 && (
+                          <p style={{ margin: "3px 0 0", fontSize: 11, color: T.muted }}>
+                            👥 {cols.slice(0, 2).map(c => c.name).join(", ")}{cols.length > 2 ? ` +${cols.length - 2}` : ""}
+                          </p>
+                        )}
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        {isToday && <span style={S.badge(T.rose, T.roseLight, T.roseBorder)}>vandaag</span>}
+                        {isPast && <span style={{ fontSize: 11, color: T.muted }}>✓</span>}
+                        <span style={{ color: T.muted, fontSize: 13 }}>{isExpanded ? "▲" : "▼"}</span>
+                      </div>
+                    </div>
+
+                    {/* Uitgevouwen: collega's + verwijder knop */}
+                    {isExpanded && (
+                      <div style={{ paddingBottom: 12, paddingLeft: 60 }}>
+                        {/* Collega's */}
+                        {cols.length > 0 ? (
+                          <div style={{ marginBottom: 10 }}>
+                            <p style={{ margin: "0 0 6px", fontSize: 11, color: T.muted, textTransform: "uppercase", letterSpacing: 0.5 }}>Collega's die dag</p>
+                            <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                              {cols.map((c, i) => (
+                                <div key={i} style={{ background: T.cardAlt, border: `0.5px solid ${T.border}`, borderRadius: 20, padding: "4px 11px", fontSize: 12, display: "flex", gap: 5, alignItems: "center" }}>
+                                  <span style={{ color: T.dark, fontWeight: 500 }}>{c.name}</span>
+                                  <span style={{ color: T.muted }}>{c.time}</span>
+                                  {c.note && <span style={{ color: T.gold, fontSize: 11 }}>{c.note}</span>}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ) : (
+                          <p style={{ fontSize: 12, color: T.muted, marginBottom: 10 }}>Geen collega's ingepland op deze dag.</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ─── Vaste Diensten Panel ─────────────────────────────────────────────────────
+function VasteDagenPanel({ employees, vasteDagen, onAdd, onRemove, onApply, T, S }) {
+  const [selEmp, setSelEmp] = useState("");
+  const [selDag, setSelDag] = useState("5"); // vrijdag default
+  const [selTijd, setSelTijd] = useState("09:00");
+  const [err, setErr] = useState("");
+
+  const DAGEN = ["Zondag","Maandag","Dinsdag","Woensdag","Donderdag","Vrijdag","Zaterdag"];
+  const DAGEN_SHORT = ["zo","ma","di","wo","do","vr","za"];
+
+  function handleAdd() {
+    if (!selEmp) { setErr("Kies een medewerker."); return; }
+    if (!selTijd) { setErr("Vul een tijd in."); return; }
+    onAdd(selEmp, parseInt(selDag), selTijd);
+    setErr("");
+  }
+
+  // Groepeer vaste diensten per medewerker
+  const grouped = vasteDagen.reduce((acc, v) => {
+    if (!acc[v.empName]) acc[v.empName] = [];
+    acc[v.empName].push(v);
+    return acc;
+  }, {});
+
+  return (
+    <div style={{ background: T.goldLight, border: `0.5px solid ${T.goldBorder}`, borderRadius: 10, padding: "14px 14px", marginBottom: 12 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+        <p style={{ margin: 0, fontWeight: 700, color: T.gold, fontSize: 14 }}>⭐ Vaste diensten</p>
+        {vasteDagen.length > 0 && (
+          <button onClick={onApply}
+            style={{ background: T.accent, color: "#fff", border: "none", borderRadius: 6, padding: "6px 14px", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>
+            ✓ Toepassen & sluiten
+          </button>
+        )}
+      </div>
+
+      {/* Toevoegen */}
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 12 }}>
+        <div style={{ flex: "1 1 120px" }}>
+          <p style={{ ...S.label, marginBottom: 3 }}>Medewerker</p>
+          <select value={selEmp} onChange={e => setSelEmp(e.target.value)}
+            style={{ ...S.input, marginBottom: 0, padding: "7px 8px" }}>
+            <option value="">Kies...</option>
+            {employees.map(emp => (
+              <option key={emp.id} value={emp.name}>{emp.name.split(" ")[0]}</option>
+            ))}
+          </select>
+        </div>
+        <div style={{ flex: "1 1 100px" }}>
+          <p style={{ ...S.label, marginBottom: 3 }}>Dag</p>
+          <select value={selDag} onChange={e => setSelDag(e.target.value)}
+            style={{ ...S.input, marginBottom: 0, padding: "7px 8px" }}>
+            {DAGEN.map((d, i) => <option key={i} value={i}>{d}</option>)}
+          </select>
+        </div>
+        <div style={{ flex: "0 0 80px" }}>
+          <p style={{ ...S.label, marginBottom: 3 }}>Tijd</p>
+          <input type="text" value={selTijd} onChange={e => setSelTijd(e.target.value)}
+            placeholder="09:00"
+            style={{ ...S.input, marginBottom: 0, padding: "7px 8px", textAlign: "center", fontFamily: "monospace" }} />
+        </div>
+        <button onClick={handleAdd}
+          style={{ ...S.btnPrimary, width: "auto", marginTop: 0, padding: "8px 14px", flexShrink: 0, fontSize: 13 }}>
+          + Toevoegen
+        </button>
+      </div>
+      {err && <p style={{ color: T.accent, fontSize: 12, margin: "-8px 0 8px" }}>{err}</p>}
+
+      {/* Overzicht vaste diensten */}
+      {vasteDagen.length === 0 ? (
+        <p style={{ fontSize: 12, color: T.muted, fontStyle: "italic" }}>
+          Nog geen vaste diensten. Voeg hierboven een combinatie toe.
+        </p>
+      ) : (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+          {Object.entries(grouped).map(([naam, diensten]) =>
+            diensten.sort((a,b) => a.dag - b.dag).map((v, i) => (
+              <div key={`${naam}-${v.dag}`} style={{ display: "flex", alignItems: "center", gap: 6, background: "#fff", border: `0.5px solid ${T.goldBorder}`, borderRadius: 20, padding: "4px 10px 4px 12px", fontSize: 12 }}>
+                <span style={{ fontWeight: 600, color: T.dark }}>{naam.split(" ")[0]}</span>
+                <span style={{ color: T.muted }}>elke {DAGEN_SHORT[v.dag]}</span>
+                <span style={{ color: T.accent, fontWeight: 700 }}>{v.time}</span>
+                <button onClick={() => onRemove(naam, v.dag)}
+                  style={{ background: "none", border: "none", cursor: "pointer", color: T.muted, fontSize: 13, padding: "0 2px", lineHeight: 1 }}>
+                  ✕
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      <p style={{ margin: "10px 0 0", fontSize: 11, color: T.muted }}>
+        💡 Vaste diensten worden automatisch ingevuld als je op "Rooster invullen" klikt. Je kan daarna elk vakje nog handmatig aanpassen of leegmaken.
+      </p>
+    </div>
+  );
+}
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
